@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>remote.desktop · CE-Net</title>
+<style>
+:root{--bg:#090c10;--card:#0f141b;--line:#1b2530;--text:#e9eef4;--dim:#8fa2b5;--amber:#f5a524;--ok:#22c55e;--bad:#ef4444;--jade:#10b981}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Ubuntu,sans-serif;background:var(--bg);color:var(--text)}
+header{padding:22px 24px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+h1{margin:0;font:600 15px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--amber)}
+.sub{color:var(--dim);font-size:12.5px}
+main{max-width:1120px;margin:0 auto;padding:22px 24px 60px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin:16px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px}
+.card h2{margin:0 0 10px;font:600 12px/1.2 ui-monospace,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--dim)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+input,select,textarea{width:100%;background:#0a0f15;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:8px 10px;font:13px/1.4 ui-monospace,monospace}
+textarea{min-height:74px;resize:vertical}
+button{background:var(--amber);color:#0a0a0a;border:0;border-radius:7px;padding:9px 14px;font-weight:600;cursor:pointer;font-size:13px}
+button.ghost{background:#151d27;color:var(--text);border:1px solid var(--line)}
+button:disabled{opacity:.45;cursor:not-allowed}
+pre{margin:10px 0 0;background:#070a0e;border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;font:12px/1.5 ui-monospace,monospace;max-height:340px}
+.tag{display:inline-block;margin:2px 4px 2px 0;padding:2px 8px;border-radius:999px;background:#131b23;border:1px solid var(--line);font:11px/1.6 ui-monospace,monospace;color:var(--dim)}
+.live{color:var(--ok)}.dead{color:var(--bad)}.dim{color:var(--dim)}
+a{color:var(--amber);text-decoration:none;border-bottom:1px dotted var(--amber)}
+table{border-collapse:collapse;width:100%;font-size:12.5px}
+td,th{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}
+th{color:var(--dim);font-weight:600}
+.small{font-size:12px;color:var(--dim)}
+</style>
+</head>
+<body>
+<header>
+  <h1>ce://remote-desktop</h1>
+  <span class="sub">remote.desktop v1 · see and drive ANY desktop behind CE-Net capabilities</span>
+</header>
+<main>
+  <p class="small">This is the static front door served over the <b>ce-scale PQC mesh</b> (authenticated capability tokens). It calls the live <code>remote.desktop</code> capability when one is reachable on this node; every operation still needs its typed right and is attributed to the calling <code>did:ce</code>.</p>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Capability rights</h2>
+      <div><span class="tag">remote.desktop:health</span><span class="tag">remote.desktop:view</span><span class="tag">remote.desktop:drive</span><span class="tag">remote.desktop:admin</span></div>
+      <p class="small" style="margin-top:10px">Read-only (<code>view</code>): ListSessions, Shot, Windows, AxSnapshot. Input + actions (<code>drive</code>): Take, Release, Focus, Type, Key, Click, Move, Open, Eval, Close. The four passkey locks (Pay, SignLegal, PermanentDelete, ExternalSend) are never bypassed by typing into a desktop.</p>
+    </div>
+    <div class="card">
+      <h2>Health</h2>
+      <button id="btn-health">Check cell health</button>
+      <div id="health" class="small" style="margin-top:8px">not checked yet</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>1 · Sessions (view)</h2>
+    <button id="btn-sessions">ListSessions</button>
+    <div id="sessions" class="small" style="margin-top:8px"></div>
+    <table id="sess-table" style="display:none"><thead><tr><th>id</th><th>owner</th><th>kind</th><th>node</th><th>display</th><th>expires_ms</th></tr></thead><tbody></tbody></table>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <h2>2 · Take a session (drive)</h2>
+    <div class="grid" style="margin:6px 0">
+      <div><label class="small">owner</label><input id="t-owner" value="foreman/you"></div>
+      <div><label class="small">kind</label><select id="t-kind"><option value="screen">screen</option><option value="xvfb">xvfb</option><option value="mac">mac</option><option value="win">win</option></select></div>
+      <div><label class="small">minutes</label><input id="t-min" type="number" value="30"></div>
+      <div><label class="small">width × height</label><div class="row"><input id="t-w" type="number" value="1920" style="width:48%"><input id="t-h" type="number" value="1080" style="width:48%"></div></div>
+      <div><label class="small">command</label><input id="t-cmd" value=""></div>
+    </div>
+    <button id="btn-take">Take</button>
+    <div id="session" class="small" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <h2>3 · Act (drive)</h2>
+    <div class="row">
+      <select id="op" style="max-width:200px">
+        <option value="shot">Shot (view)</option>
+        <option value="windows">Windows (view)</option>
+        <option value="focus">Focus</option>
+        <option value="type">Type</option>
+        <option value="key">Key</option>
+        <option value="click">Click</option>
+        <option value="move">Move</option>
+        <option value="open">Open</option>
+        <option value="eval">Eval</option>
+        <option value="ax">AxSnapshot (view)</option>
+        <option value="close">Close</option>
+        <option value="release">Release</option>
+      </select>
+    </div>
+    <div class="row">
+      <input id="a-id" placeholder="session id" style="max-width:280px">
+      <input id="a-text" placeholder="text / url / js / window id" style="flex:1;min-width:200px">
+    </div>
+    <button id="btn-run">Run</button>
+    <pre id="out" class="dim">result appears here</pre>
+    <div id="shotbox"></div>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <h2>Operators (app-level, optional key)</h2>
+    <p class="small">Agents call the typed <code>ce-wire</code> door: <code>ce cell call remote.desktop HealthOp '{}'</code>. The static browser app can only reach a locally exposed HTTP bridge when one is running; with no server it degrades to a capability manifest. Capability token stays in <code>vault://</code>, never in this page.</p>
+    <pre id="manifest" class="dim">loading capability manifest…</pre>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const show = (el, text) => { $(el).textContent = text; };
+async function call(method, path, body){
+  try {
+    const r = await fetch(path, {method, headers: {'content-type':'application/json'}, body: body?JSON.stringify(body):undefined});
+    const t = await r.text();
+    return {ok: r.ok, status: r.status, text: t};
+  } catch(e) { return {ok:false, status:0, text:String(e)}; }
+}
+$('btn-health').onclick = async () => {
+  const r = await call('GET', '/.well-known/ce-capability.json');
+  if (r.ok) { show('health', 'manifest reachable; live cell health via ce-wire door.'); try { $('manifest').textContent = JSON.stringify(JSON.parse(r.text), null, 2); } catch(_){} }
+  else { show('health', 'no local live cell bridge (' + r.text + ')'); }
+};
+async function cellCall(path){
+  const r = await call('GET', path);
+  if (!r.ok) { show('out', 'not reachable: ' + r.text); return; }
+  try { show('out', JSON.stringify(JSON.parse(r.text), null, 2)); } catch(_) { show('out', r.text); }
+}
+$('btn-sessions').onclick = () => cellCall('/cell/ListSessions');
+$('btn-take').onclick = async () => {
+  const body = {owner:$('t-owner').value, kind:$('t-kind').value, minutes:+$('t-min').value||30, width:+$('t-w').value||1920, height:+$('t-h').value||1080, command:$('t-cmd').value};
+  const r = await call('POST', '/cell/Take', body);
+  show('session', r.ok ? 'session created: ' + r.text : 'not reachable over static app: ' + r.text);
+};
+$('btn-run').onclick = () => {
+  const op = $('op').value, id = $('a-id').value, v = $('a-text').value;
+  let path = '/cell/' + op;
+  if (op === 'release') path += '?id=' + encodeURIComponent(id);
+  else if (op === 'shot' || op === 'windows' || op === 'ax') path += '?id=' + encodeURIComponent(id);
+  else path += '?id=' + encodeURIComponent(id) + '&value=' + encodeURIComponent(v);
+  cellCall(path);
+};
+</script>
+</body>
+</html>
