@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# remote-desktop — one CLI for any desktop (Debian / macOS / leased Xvfb / CE-Net screen.pool)
+# Thin router over: screen.pool cell (ce-wire), xdotool/import (X11), Chrome CDP, and ssh.
+# License: MIT. Authored 2026-01-01.
+set -euo pipefail
+VERSION="0.1.0"
+HOST="${RD_HOST:-debian}"
+DISPLAY_="${RD_DISPLAY:-:0}"
+CDP_PORT="${RD_CDP_PORT:-9223}"
+
+usage() {
+  cat <<EOF
+remote-desktop $VERSION — see and drive any desktop (ce:// first, ssh fallback)
+
+  remote-desktop plate   [host]                       what is alive here (X, windows, CDP, cells)
+  remote-desktop windows [host]                       visible windows: id | title
+  remote-desktop shot    [host] --out <file>          screenshot of the whole screen (PNG)
+  remote-desktop open    [host] <url> [--cdp|--omnibox]  open a URL in a new tab
+  remote-desktop tabs    [host]                       show the browser tabs (via CDP /json/list)
+  remote-desktop eval    [host] "<js>"                evaluate JS in the first tab whose url contains filter (optional --filter)
+  remote-desktop type    [host] "<text>"              type text at the focused window
+  remote-desktop key     [host] "ctrl+l"              press a key or chord
+  remote-desktop click   [host] <x> <y>               left click at coordinates
+  remote-desktop move    [host] <x> <y>               move the pointer
+  remote-desktop lease   <lane> [--min 60] [--url ...] lease a clean screen (screen.pool, foreman-ops-1)
+  remote-desktop leases                                list leased screens
+  remote-desktop release <id>                         release a lease
+  remote-desktop lease-shot <id> --out <file>         screenshot a leased screen
+
+Rules: reading only? use plate/windows/shot/tabs/eval. Changing the screen (type/key/click/open) means you
+hold the drive right, and you must not close/navigate someone else's tab. Leased screens come from
+'lease' (clean Xvfb+Chromium+VNC on an admitted node) — never take Leif's screen when you only need a
+clean one. (Leif's own signed-in apps: take a desk.queue ticket first.)
+
+Env: RD_HOST (default debian) · RD_DISPLAY (default :0) · RD_CDP_PORT (default 9223) · RD_NODE (default foreman-ops-1)
+EOF
+}
+
+ssh_run() { local h="$1"; shift; ssh -o BatchMode=yes -o ConnectTimeout=8 "$h" "$@"; }
+
+# Run a bash snippet on the host with DISPLAY and CDP_PORT exported.
+ssh_x() {
+  local h="$1"; shift
+  ssh -o BatchMode=yes -o ConnectTimeout=8 "$h" "export DISPLAY='$DISPLAY_'; export CDP_PORT='$CDP_PORT'; bash -s" <<< "$*"
+}
+
+win_list() {
+  ssh_x "$1" 'xdotool search --onlyvisible --name "." 2>/dev/null | while read -r w; do
+    t=$(xdotool getwindowname "$w" 2>/dev/null || true); [ -n "$t" ] && printf "%s\t%s\n" "$w" "$t"
+  done' 2>/dev/null
+}
+
+cmd_plate() {
+  local h="${1:-$HOST}"
+  echo "== remote-desktop plate ($h) =="
+  ssh_run "$h" 'echo "host: $(hostname)  kernel: $(uname -sr)"; echo "mem: $(free -m | awk "/Mem:/{print \$2\"MB total, \"\$7\"MB avail\"}")"; echo "load: $(cut -d" " -f1-3 /proc/loadavg)"; echo "X: $(DISPLAY='"$DISPLAY_"' xdotool getdisplaygeometry 2>&1)"; echo "cdp: $(curl -s --max-time 3 http://127.0.0.1:'"$CDP_PORT"'/json/version 2>/dev/null | python3 -c "import json,sys;d=json.load(sys.stdin);print(d.get(\"Browser\",\"?\"))" 2>/dev/null || echo unreachable)"; echo "bins: xdotool=$(command -v xdotool >/dev/null && echo y || echo n) import=$(command -v import >/dev/null && echo y || echo n) Xvfb=$(command -v Xvfb >/dev/null && echo y || echo n) x11vnc=$(command -v x11vnc >/dev/null && echo y || echo n) tesseract=$(command -v tesseract >/dev/null && echo y || echo n)"' 2>&1
+  echo "--- ce cells (read-only) ---"
+  ce cell call screen.pool List '{}' --on "${RD_NODE:-foreman-ops-1}" 2>/dev/null || echo "screen.pool List unavailable"
+}
+
+cmd_windows() {
+  local h="${1:-$HOST}"
+  ssh_run "$h" "export DISPLAY='$DISPLAY_'; xdotool search --onlyvisible --name '.' 2>/dev/null | while read -r w; do t=\$(xdotool getwindowname \"\$w\" 2>/dev/null || true); [ -n \"\$t\" ] && printf '%s\t%s\n' \"\$w\" \"\$t\"; done" 2>&1
+}
+
+cmd_shot() {
+  local h="$HOST"; local out=""
+  while [ $# -gt 0 ]; do case "$1" in --out) out="$2"; shift 2;; -*) shift;; *) h="$1"; shift;; esac; done
+  [ -n "$out" ] || { echo "shot: --out <file> required"; exit 2; }
+  local tmp="/tmp/rd-shot-$$.png"
+  ssh_run "$h" "import -display '$DISPLAY_' -window root '$tmp' >/dev/null 2>&1 && stat -c %s '$tmp'" >/dev/null
+  scp -q "$h:$tmp" "$out"
+  ssh_run "$h" "rm -f '$tmp'" >/dev/null 2>&1 || true
+  python3 - "$out" <<'PY'
+import sys
+try:
+    from PIL import Image, ImageStat
+    im=Image.open(sys.argv[1]).convert("L"); st=ImageStat.Stat(im)
+    print(f"shot: {im.size[0]}x{im.size[1]}, mean brightness {st.mean[0]:.1f} -> {sys.argv[1]}")
+except Exception as e:
+    print("shot:", sys.argv[1], "(wrote but could not analyze:", e, ")")
+PY
+}
+
+cmd_open() {
+  local h="$HOST" url="" mode="cdp"
+  local rest=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --omnibox) mode="omnibox"; shift;;
+      --cdp) mode="cdp"; shift;;
+      -*) shift;;
+      *) rest+=("$1"); shift;;
+    esac
+  done
+  if [ "${#rest[@]}" -ge 2 ]; then h="${rest[0]}"; url="${rest[1]}"; elif [ "${#rest[@]}" -eq 1 ]; then url="${rest[0]}"; fi
+  [ -n "$url" ] || { echo "open: url required"; exit 2; }
+  case "$mode" in
+    cdp)
+      # PUT /json/new?<url> opens a new tab on Chrome's CDP endpoint (HTTP only — no WS needed)
+      ssh_run "$h" "curl -s -X PUT --max-time 8 'http://127.0.0.1:$CDP_PORT/json/new?$url' | head -c 300; echo" 2>&1
+      ;;
+    omnibox)
+      ssh_x "$h" "xdotool mousemove 1100 500 key --clearmodifiers ctrl+t; sleep 1; xdotool type --clearmodifiers --delay 40 '$url'; xdotool key Return; sleep 3" 2>&1
+      cmd_tabs "$h" | tail -3
+      ;;
+  esac
+}
+
+cmd_tabs() {
+  local h="$HOST"
+  [ "$#" -ge 1 ] && [ "${1:-}" != "--oneshot" ] && h="$1"
+  # CDP /json/list is flaky on a loaded host: retry a few times before giving up.
+  ssh_run "$h" "for i in 1 2 3 4 5; do curl -s --max-time 8 http://127.0.0.1:$CDP_PORT/json/list > /tmp/rd-tabs.json; python3 -c \"import json;json.load(open('/tmp/rd-tabs.json'))\" 2>/dev/null && break; sleep 2; done; python3 - <<'PY'
+import json
+try:
+    d=json.load(open('/tmp/rd-tabs.json'))
+    for t in d:
+        if t.get('type')=='page': print(f\"{t.get('url','')[:80]}  |  {t.get('title','')[:50]}\")
+except Exception as e: print('tabs: CDP unreachable after retries:', e)
+PY" 2>&1
+}
+
+cmd_eval() {
+  local h="$HOST";
+  if [ "$#" -ge 2 ]; then h="$1"; shift; fi
+  local js="$1"; shift 2>/dev/null || true
+  local filter="${1:-${RD_FILTER:-}}"
+  cat >/tmp/rd-eval.py <<'PY'
+import json, os, sys, urllib.request, websocket
+filt=os.environ.get('RD_FILTER','')
+js=os.environ['RD_JS']
+d=json.load(urllib.request.urlopen('http://127.0.0.1:%s/json/list'%os.environ.get('CDP_PORT','9223'),timeout=10))
+pages=[t for t in d if t.get('type')=='page']
+t=next((p for p in pages if (not filt or filt in p.get('url',''))), pages[0] if pages else None)
+if not t: print('eval: no page'); sys.exit(1)
+ws=websocket.create_connection(t['webSocketDebuggerUrl'],timeout=20,suppress_origin=True)
+ws.send(json.dumps({"id":1,"method":"Runtime.evaluate","params":{"expression":js,"returnByValue":True}}))
+for _ in range(60):
+    r=json.loads(ws.recv())
+    if r.get('id')==1:
+        v=r.get('result',{}).get('result',{}).get('value')
+        print(v if isinstance(v,str) else json.dumps(v)); break
+PY
+  ssh_run "$h" "cat > /tmp/rd-eval.py" <<< "$(cat /tmp/rd-eval.py)"
+  ssh_run "$h" "CDP_PORT=$CDP_PORT RD_FILTER='$filter' RD_JS='$(printf '%s' "$js" | sed "s/'/'\\\\''/g")' python3 /tmp/rd-eval.py" 2>&1
+}
+
+cmd_input() {
+  local kind="$1"; shift; local h="$HOST"
+  # forms: <kind> [host] args...
+  if [ "$#" -ge 2 ] && [[ "${1:-}" != -* ]] && ssh_run "$1" 'true' >/dev/null 2>&1; then h="$1"; shift; fi
+  case "$kind" in
+    type) ssh_x "$h" "xdotool type --clearmodifiers --delay 45 '$1'" ;;
+    key)  ssh_x "$h" "xdotool key --clearmodifiers '$1'" ;;
+    click) ssh_x "$h" "xdotool mousemove '$1' '$2' click 1" ;;
+    move) ssh_x "$h" "xdotool mousemove '$1' '$2'" ;;
+  esac
+}
+
+cmd_lease() {
+  local lane="${1:?lane required}"; shift || true
+  local min="60" url="" node="${RD_NODE:-foreman-ops-1}" w=1440 h=900
+  while [ $# -gt 0 ]; do case "$1" in --min) min="$2"; shift 2;; --url) url="$2"; shift 2;; --node) node="$2"; shift 2;; --size) w="${2%x*}"; h="${2#*x}"; shift 2;; *) shift;; esac; done
+  local req
+  req=$(python3 -c "import json,sys; print(json.dumps({'for_lane':sys.argv[1],'minutes':int(sys.argv[2]),'width':int(sys.argv[3]),'height':int(sys.argv[4]),'url':sys.argv[5]}))" "$lane" "$min" "$w" "$h" "$url")
+  ce cell call screen.pool Take "$req" --on "$node" 2>&1
+}
+
+cmd_leases() { ce cell call screen.pool List '{}' --on "${RD_NODE:-foreman-ops-1}" 2>&1; }
+cmd_release() { ce cell call screen.pool Release "\"${1:?id required}\"" --on "${RD_NODE:-foreman-ops-1}" 2>&1; }
+cmd_lease_shot() {
+  local id="${1:?id required}"; shift || true; local out=""
+  while [ $# -gt 0 ]; do case "$1" in --out) out="$2"; shift 2;; *) shift;; esac; done
+  [ -n "$out" ] || { echo "lease-shot: --out <file> required"; exit 2; }
+  # Shot returns PNG bytes — encode json string via ce cell call and write raw bytes
+  ce cell call screen.pool Shot "\"$id\"" --on "${RD_NODE:-foreman-ops-1}" 2>/dev/null | python3 -c '
+import json,sys
+raw=sys.stdin.buffer.read()
+try:
+    v=json.loads(raw)
+except Exception:
+    v=None
+if isinstance(v,dict) and "Ok" in v: v=v["Ok"]
+if isinstance(v,dict) and "bytes" in v: v=v["bytes"]
+if isinstance(v,str):
+    sys.stdout.buffer.write(bytes.fromhex(v) if all(c in "0123456789abcdefABCDEF" for c in v.strip()[:200]) and len(v.strip())%2==0 else v.encode())
+elif isinstance(v,list):
+    sys.stdout.buffer.write(bytes(v))
+else:
+    sys.stdout.buffer.write(raw)
+' > "$out"
+  python3 -c "from PIL import Image; im=Image.open('$out'); print('lease-shot:', im.size, '->', '$out')" 2>/dev/null || ls -la "$out"
+}
+
+# ---- dispatch ----
+cmd="${1:-}"; [ -n "$cmd" ] && shift || { usage; exit 1; }
+case "$cmd" in
+  -h|--help|help) usage;;
+  --version) echo "$VERSION";;
+  plate) cmd_plate "$@";;
+  windows|list) cmd_windows "$@";;
+  shot) cmd_shot "$@";;
+  open) cmd_open "$@";;
+  tabs) cmd_tabs "$@";;
+  eval) cmd_eval "$@";;
+  type|key|click|move) cmd_input "$cmd" "$@";;
+  lease) cmd_lease "$@";;
+  leases) cmd_leases "$@";;
+  release) cmd_release "$@";;
+  lease-shot) cmd_lease_shot "$@";;
+  *) echo "remote-desktop: unknown command '$cmd'"; usage; exit 2;;
+esac
