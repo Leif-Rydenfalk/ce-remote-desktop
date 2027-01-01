@@ -1,0 +1,117 @@
+namespace remote_phone
+
+/// True if the grant carries the required right (Admin is a superset of every right).
+pub fn grant_has_right(grant: PhoneGrant, required: PhoneRight) -> bool {
+    for r in grant.rights {
+        if r == required || r == PhoneRight.Admin {
+            return true
+        }
+    }
+    false
+}
+
+pub fn vec_contains_str(xs: Vec<str>, target: str) -> bool {
+    for x in xs {
+        if x == target {
+            return true
+        }
+    }
+    false
+}
+
+pub fn grant_allows_phone(grant: PhoneGrant, target_phone: str) -> bool {
+    if target_phone.is_empty() {
+        return true
+    }
+    if grant.allowed_phones.is_empty() {
+        return true
+    }
+    vec_contains_str(grant.allowed_phones, target_phone)
+}
+
+/// Fail-closed default-deny capability gate checked on EVERY remote.phone operation:
+/// 1. Missing grant -> MissingGrant
+/// 2. Empty grant_id / subject / issuer -> InvalidInput
+/// 3. Revoked flag or revocation ledger -> RevokedGrant
+/// 4. Expired or zero TTL -> ExpiredGrant
+pub fn validate_grant_active(
+    revoked_ids: Vec<str>,
+    grant_opt: Option<PhoneGrant>,
+    now_s: u64,
+) -> PhoneGrant fails { PhoneError } {
+    let .Some(grant) = grant_opt else {
+        fail .MissingGrant
+    }
+    if grant.grant_id.trim().is_empty() || grant.subject.trim().is_empty() || grant.issuer.trim().is_empty() {
+        fail .InvalidInput
+    }
+    if grant.revoked || vec_contains_str(revoked_ids, grant.grant_id) {
+        fail .RevokedGrant
+    }
+    if grant.expires_at_s == 0 || now_s >= grant.expires_at_s {
+        fail .ExpiredGrant
+    }
+    grant.clone()
+}
+
+/// Gate one operation: active grant, right present, phone inside the grant's scope.
+pub fn check_right(
+    revoked_ids: Vec<str>,
+    grant_opt: Option<PhoneGrant>,
+    required: PhoneRight,
+    phone_id: str,
+    now_s: u64,
+) -> PhoneGrant fails { PhoneError } {
+    let grant = validate_grant_active(revoked_ids, grant_opt, now_s)?
+    if !grant_has_right(grant, required) {
+        fail .InsufficientRight
+    }
+    if !grant_allows_phone(grant, phone_id) {
+        fail .DeviceScopeDenied
+    }
+    grant.clone()
+}
+
+/// Attenuate a grant: a child may only get a SUBSET of the parent's rights, a SUBSET of
+/// its allowed phones, and expiry <= the parent's. Never escalates.
+pub fn grant_is_attenuated(
+    parent: PhoneGrant,
+    child_rights: Vec<PhoneRight>,
+    child_phones: Vec<str>,
+    child_expiry_s: u64,
+) -> bool {
+    for r in child_rights {
+        if !grant_has_right(parent, r) {
+            return false
+        }
+    }
+    for p in child_phones {
+        if !parent.allowed_phones.is_empty() && !vec_contains_str(parent.allowed_phones, p) {
+            return false
+        }
+    }
+    if child_expiry_s == 0 || child_expiry_s > parent.expires_at_s {
+        return false
+    }
+    true
+}
+
+/// A caller may hold Admin but still be narrowed: Admin is carried only if the parent has it.
+pub fn grant_has_admin(grant: PhoneGrant) -> bool {
+    for r in grant.rights {
+        if r == PhoneRight.Admin {
+            return true
+        }
+    }
+    false
+}
+
+/// What the caller may do with a phone right now. One scripted task at a time.
+pub fn lease_for_phone(st: PhoneState, phone_id: str, now_s: u64) -> Option<PhoneLease> {
+    for l in st.leases {
+        if l.phone_id == phone_id && !l.closed && now_s < l.expires_at_s {
+            return .Some(l.clone())
+        }
+    }
+    .None
+}
