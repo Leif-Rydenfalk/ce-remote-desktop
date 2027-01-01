@@ -108,3 +108,20 @@ The CLI lives in [`bin/remote-desktop`](bin/remote-desktop) and is a thin router
   lease via `desk.queue` if you need the live one; `target=xvfb` gets a clean owned one.
 - Works for **any** desktop: fill a form in a signed-in browser, take a screenshot, click through an OS
   dialog, read a window title — do it by the same ops.
+
+## Typed cell (built 2026-01-01, 5 unit tests green)
+
+```
+crates/remote-desktop-api/src/lib.rs   remote.desktop v1 (ce_wire::api!): ops 1..15 + cell ops 900..904
+crates/remote-desktop/src/lib.rs       the server (std-only exec of import/xdotool/curl; no sh -c)
+crates/remote-desktop/src/main.rs      `remote-desktop serve` behind ce_gate::Gate + ce_wire Server
+cell.toml                              cell:remote.desktop (idle_stop=false, 512M disk)
+```
+
+Build on an admitted Linux worker (not on a Mac): `cargo build --release --offline`
+(then `cargo test --offline`). The binary speaks the same 15 ops as the CLI; `bin/remote-desktop`
+stays as the operator convenience shim.
+
+Known gaps in this cut, stated plainly: `xvfb` sessions are leased from cell `screen.pool` rather
+than started here; CDP-websocket eval is delegated to the CLI; `AxSnapshot` returns the visible
+window list, not a full accessibility tree.
