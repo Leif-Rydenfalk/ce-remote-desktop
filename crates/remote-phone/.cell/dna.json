@@ -1,0 +1,117 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:remote.phone@1.0.0",
+  "name": "remote.phone",
+  "version": "1.0.0",
+  "uri": "ce://remote-phone",
+  "language": "blood",
+  "runtime": "blood",
+  "entrypoint": "package.blood",
+  "entry": "remote_phone.main",
+  "isolation": {
+    "mode": "sandboxed-cell",
+    "blood_caps": ["Fs", "Net", "Env", "Stdio", "Clock", "Process"],
+    "filesystem": "scoped-state-and-web-only",
+    "network": "loopback-and-ce-scale-pqc-only",
+    "os_permissions": "fail-closed-never-bypass-tcc-or-locks"
+  },
+  "capabilities": [
+    "remote.phone:health",
+    "remote.phone:list-phones",
+    "remote.phone:view",
+    "remote.phone:drive",
+    "remote.phone:admin"
+  ],
+  "ops": [
+    {
+      "name": "HealthOp",
+      "capability": "remote.phone:health",
+      "summary": "Return cell:remote.phone@1.0.0 health and the fleet inventory (phones, transports, account slots)",
+      "http_method": "GET",
+      "http_path": "/api/health",
+      "source_file": "src/phone.blood",
+      "symbol": "health summary via main.blood handle_health"
+    },
+    {
+      "name": "ListPhones",
+      "capability": "remote.phone:list-phones",
+      "summary": "List phones visible inside the caller's grant; filter by node, phone_id or transport. Never address by IP",
+      "http_method": "GET",
+      "http_path": "/api/phones",
+      "source_file": "src/phone.blood",
+      "symbol": "list_phones_op"
+    },
+    {
+      "name": "Lease",
+      "capability": "remote.phone:drive",
+      "summary": "Acquire a time-bounded exclusive lease on one phone for one task (max 720 min). One task at a time",
+      "http_method": "POST",
+      "http_path": "/api/lease",
+      "source_file": "src/phone.blood",
+      "symbol": "acquire_lease_op"
+    },
+    {
+      "name": "Release",
+      "capability": "remote.phone:drive",
+      "summary": "Release a lease by lease_id so the next task can take the phone",
+      "http_method": "POST",
+      "http_path": "/api/release",
+      "source_file": "src/phone.blood",
+      "symbol": "release_lease_op"
+    },
+    {
+      "name": "Act",
+      "capability": "remote.phone:drive",
+      "summary": "Generic phone automation verb: shot, tap, swipe, type, key, launch, open_url, home, back, ax, close, raw. shot/ax need only View + no lease",
+      "http_method": "POST",
+      "http_path": "/api/act",
+      "source_file": "src/phone.blood",
+      "symbol": "act_op"
+    },
+    {
+      "name": "Accounts",
+      "capability": "remote.phone:view",
+      "summary": "List account/SIM slots with vault:// references only (never a raw secret)",
+      "http_method": "GET",
+      "http_path": "/api/accounts",
+      "source_file": "src/phone.blood",
+      "symbol": "accounts_list"
+    },
+    {
+      "name": "AccountSlot",
+      "capability": "remote.phone:admin",
+      "summary": "Assign an account to a phone. Accepts only a vault:// secret reference",
+      "http_method": "POST",
+      "http_path": "/api/account-slot",
+      "source_file": "src/phone.blood",
+      "symbol": "account_assign_op"
+    },
+    {
+      "name": "AccountCheck",
+      "capability": "remote.phone:view",
+      "summary": "Check the live login state of an account slot",
+      "http_method": "POST",
+      "http_path": "/api/account-check",
+      "source_file": "src/phone.blood",
+      "symbol": "account_check_op"
+    },
+    {
+      "name": "DelegateGrant",
+      "capability": "remote.phone:admin",
+      "summary": "Delegate an attenuated grant (subset rights, subset phones, expiry <= parent). Never escalates",
+      "http_method": "POST",
+      "http_path": "/api/delegate-grant",
+      "source_file": "src/phone.blood",
+      "symbol": "delegate_grant_op"
+    },
+    {
+      "name": "RevokeGrant",
+      "capability": "remote.phone:admin",
+      "summary": "Revoke a grant so it fails closed on the next call",
+      "http_method": "POST",
+      "http_path": "/api/revoke-grant",
+      "source_file": "src/phone.blood",
+      "symbol": "revoke_grant_op"
+    }
+  ]
+}
