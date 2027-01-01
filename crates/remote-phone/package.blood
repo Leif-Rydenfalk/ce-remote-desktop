@@ -1,0 +1,6 @@
+Package {
+    name: "remote_phone"
+    version: "0.1.0"
+    entry: "remote_phone.main"
+    caps: [.Fs, .Net, .Stdio, .Clock, .Process, .Env]
+}
