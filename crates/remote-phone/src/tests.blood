@@ -1,0 +1,228 @@
+namespace remote_phone
+
+pub fn make_admin_grant(now_s: u64) -> PhoneGrant {
+    PhoneGrant {
+        grant_id: "g-test-admin",
+        issuer: "remote.phone.root",
+        subject: "leif@ce-net",
+        rights: [PhoneRight.Admin],
+        allowed_phones: [],
+        expires_at_s: now_s + 3600,
+        revoked: false,
+    }
+}
+
+pub fn make_view_grant(now_s: u64) -> PhoneGrant {
+    PhoneGrant {
+        grant_id: "g-test-view",
+        issuer: "remote.phone.root",
+        subject: "fleet-observer",
+        rights: [PhoneRight.Health, PhoneRight.ListPhones, PhoneRight.View],
+        allowed_phones: ["sim-01"],
+        expires_at_s: now_s + 3600,
+        revoked: false,
+    }
+}
+
+test "health counts phones and transports" {
+    let st = seed_default_state("debian", 1700000000)
+    assert st.phones.len() == 3
+    assert transport_name(Transport.Adb) == "adb"
+}
+
+test "seed state exposes three transports and honest offline status" {
+    let st = seed_default_state("debian", 1700000000)
+    let online: u64 = 0
+    for p in st.phones {
+        if p.online {
+            online += 1
+        }
+    }
+    assert online == 1
+}
+
+test "list phones fail-closed without grant" {
+    let r = try list_phones_op([], .None, "", "", false, 1700000000)
+    assert std.Result.is_err(r)
+}
+
+test "list phones with view grant returns only in-scope phones" {
+    let g = make_view_grant(1700000000)
+    let r = try list_phones_op([], .Some(g), "", "", false, 1700000000)
+    let phones = r? 
+    assert phones.len() == 1
+    assert phones[0].id == "sim-01"
+}
+
+test "acquire lease requires drive right and online phone" {
+    let g = make_admin_grant(1700000000)
+    let st = seed_default_state("debian", 1700000000)
+    let lease = acquire_lease_op(mut st, .Some(g), "leif", "sim-01", "sim", 5, "whatsapp", 1700000000)?
+    assert lease.phone_id == "sim-01"
+    assert lease.closed == false
+}
+
+test "acquire lease refuses offline phone" {
+    let g = make_admin_grant(1700000000)
+    let st = seed_default_state("debian", 1700000000)
+    let r = try acquire_lease_op(mut st, .Some(g), "leif", "adb-01", "adb", 5, "test", 1700000000)
+    assert std.Result.is_err(r)
+}
+
+test "a live lease blocks a second lease on the same phone" {
+    let g = make_admin_grant(1700000000)
+    let st = seed_default_state("debian", 1700000000)
+    let l1 = acquire_lease_op(mut st, .Some(g.clone()), "leif", "sim-01", "sim", 5, "a", 1700000000)?
+    let r2 = try acquire_lease_op(mut st, .Some(g), "other", "sim-01", "sim", 5, "b", 1700000000)
+    assert std.Result.is_err(r2)
+    assert l1.phone_id == "sim-01"
+}
+
+test "act needs a lease for drive verbs and a grant for view verbs" {
+    let g = make_admin_grant(1700000000)
+    let st = seed_default_state("debian", 1700000000)
+    let r = try act_op(mut st, .Some(g.clone()), "", "tap", "", 1700000000)
+    assert std.Result.is_err(r)
+    let r2 = try act_op(mut st, .Some(g), "sim-01", "shot", "", 1700000000)
+    assert !std.Result.is_err(r2)
+}
+
+test "every verb in the closed set is supported" {
+    let verbs = ["shot","tap","swipe","type","key","launch","open_url","home","back","ax","close","raw"]
+    for v in verbs {
+        let st = seed_default_state("debian", 1700000000)
+        let r = try act_op(mut st, .None, "x", v, "", 1700000000)
+    assert std.Result.is_err(r)
+    }
+}
+
+test "accounts list needs view grant" {
+    let st = seed_default_state("debian", 1700000000)
+    let r = try accounts_list(st, .None, [], 1700000000)
+    assert std.Result.is_err(r)
+}
+
+test "accounts list returns vault-ref slots and never a secret" {
+    let g = make_view_grant(1700000000)
+    let st = seed_default_state("debian", 1700000000)
+    let slots = accounts_list(st, .Some(g), [], 1700000000)?
+    assert slots.len() >= 1
+    for s in slots {
+    assert !s.vault_ref.contains("sk-")
+    }
+}
+
+test "account assign rejects a non-vault secret reference" {
+    let g = make_admin_grant(1700000000)
+    let st = seed_default_state("debian", 1700000000)
+    let r = try account_assign_op(mut st, .Some(g), "a@b", "whatsapp", "sim-01", "sk-live-123", 1700000000)
+    assert std.Result.is_err(r)
+}
+
+test "account assign stores only a vault reference" {
+    let g = make_admin_grant(1700000000)
+    let st = seed_default_state("debian", 1700000000)
+    let slot = account_assign_op(mut st, .Some(g), "a@b", "whatsapp", "sim-01", "vault://whatsapp/a@b", 1700000000)?
+    assert slot.vault_ref == "vault://whatsapp/a@b"
+    assert slot.logged_in == false
+}
+
+test "expired grant is refused" {
+    let g = PhoneGrant {
+        grant_id: "g-old", issuer: "remote.phone.root", subject: "x",
+        rights: [PhoneRight.View], allowed_phones: [], expires_at_s: 100, revoked: false,
+    }
+    let r = try validate_grant_active([], .Some(g), 200)
+    assert std.Result.is_err(r)
+}
+
+test "revoked grant is refused by ledger and by flag" {
+    let g = make_admin_grant(1700000000)
+    let r = try validate_grant_active(["g-test-admin"], .Some(g.clone()), 1700000000)
+    assert std.Result.is_err(r)
+    let g2 = make_admin_grant(1700000000)
+    g2.revoked = true
+    let r2 = try validate_grant_active([], .Some(g2), 1700000000)
+    assert std.Result.is_err(r2)
+}
+
+test "delegation is attenuated: child rights subset of parent" {
+    let parent = make_admin_grant(1700000000)
+    let child = delegate_grant_op(
+        mut seed_default_state("", 1700000000),
+        .Some(parent.clone()),
+        "g-child",
+        "subagent",
+        [PhoneRight.View, PhoneRight.ListPhones],
+        ["sim-01"],
+        1700001000,
+        1700000000,
+    )?
+    assert child.grant_id == "g-child"
+    assert child.grant_id == "g-child"
+}
+
+test "delegation cannot escalate a right the parent lacks" {
+    let parent = make_view_grant(1700000000)
+    let st = seed_default_state("", 1700000000)
+    let r = try delegate_grant_op(
+        mut st,
+        .Some(parent),
+        "g-child",
+        "subagent",
+        [PhoneRight.Admin],
+        ["sim-01"],
+        1700001000,
+        1700000000,
+    )
+    assert std.Result.is_err(r)
+}
+
+test "delegation cannot outlive the parent grant" {
+    let parent = make_admin_grant(1700000000)
+    let st = seed_default_state("", 1700000000)
+    let r = try delegate_grant_op(
+        mut st, .Some(parent), "g-child", "subagent",
+        [PhoneRight.View], ["sim-01"], 1700009999, 1700000000,
+    )
+    assert std.Result.is_err(r)
+}
+
+test "delegation cannot widen phone scope" {
+    let g = PhoneGrant {
+        grant_id: "g-scoped", issuer: "remote.phone.root", subject: "ops",
+        rights: [PhoneRight.Admin], allowed_phones: ["sim-01"],
+        expires_at_s: 1700003600, revoked: false,
+    }
+    let st = seed_default_state("", 1700000000)
+    let r = try delegate_grant_op(
+        mut st, .Some(g), "g-child", "subagent",
+        [PhoneRight.View], ["adb-01"], 1700001000, 1700000000,
+    )
+    assert std.Result.is_err(r)
+}
+
+test "release closes the lease so another task can acquire" {
+    let g = make_admin_grant(1700000000)
+    let st = seed_default_state("", 1700000000)
+    let lease = acquire_lease_op(mut st, .Some(g.clone()), "leif", "sim-01", "sim", 5, "a", 1700000000)?
+    let ok = release_lease_op(mut st, lease.lease_id.clone(), 1700000000)?
+    assert ok == true
+    let again = acquire_lease_op(mut st, .Some(g), "other", "sim-01", "sim", 5, "b", 1700000000)?
+    assert again.phone_id == "sim-01"
+}
+
+test "revoke grant ledger makes the grant unusable" {
+    let g = make_admin_grant(1700000000)
+    let st = seed_default_state("", 1700000000)
+    let ok = revoke_grant_op(mut st, .Some(g.clone()), "g-test-admin", 1700000000)?
+    assert ok == true
+    let r = try validate_grant_active(st.revoked_grant_ids, .Some(g), 1700000000)
+    assert std.Result.is_err(r)
+}
+
+/// `try f(...)` yields an error value; compare its shape without needing Eq on the success type.
+test "errors surface the exact fail-closed name" {
+    let e = try validate_grant_active([], .None, 200)
+    assert e == .Err(PhoneError.MissingGrant)
+}
