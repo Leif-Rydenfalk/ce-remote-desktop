@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/remote-desktop-api", "crates/remote-desktop"]
+members = ["crates/remote-desktop-api", "crates/remote-desktop", "crates/remote-phone-api"]
 
 [profile.release]
 opt-level = "s"
