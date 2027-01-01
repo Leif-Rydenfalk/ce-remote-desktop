@@ -1,0 +1,32 @@
+{
+  "schema": "TRANA-CAP-CONTENT-1.0",
+  "api": "remote.phone",
+  "version": "1",
+  "title": "remote.phone — lease, see and drive any phone through CE-Net",
+  "contract": "remote.phone",
+  "transport": "ce-wire",
+  "rights": [
+    {"right": "remote.phone:health", "ops": ["HealthOp"]},
+    {"right": "remote.phone:list-phones", "ops": ["ListPhones"]},
+    {"right": "remote.phone:view", "ops": ["ListPhones", "Shot", "Ax", "Accounts", "AccountCheck"]},
+    {"right": "remote.phone:drive", "ops": ["Lease", "Release", "Act"]},
+    {"right": "remote.phone:admin", "ops": ["AccountSlot", "DelegateGrant", "RevokeGrant"]}
+  ],
+  "operations": [
+    {"op": "HealthOp", "right": "remote.phone:health"},
+    {"op": "ListPhones", "right": "remote.phone:list-phones"},
+    {"op": "Lease", "right": "remote.phone:drive"},
+    {"op": "Release", "right": "remote.phone:drive"},
+    {"op": "Act", "right": "remote.phone:drive"},
+    {"op": "Accounts", "right": "remote.phone:view"},
+    {"op": "AccountSlot", "right": "remote.phone:admin"},
+    {"op": "AccountCheck", "right": "remote.phone:view"},
+    {"op": "DelegateGrant", "right": "remote.phone:admin"},
+    {"op": "RevokeGrant", "right": "remote.phone:admin"}
+  ],
+  "transports": ["adb", "emulator", "cloud", "ios", "sim"],
+  "verbs": ["shot", "tap", "swipe", "type", "key", "launch", "open_url", "home", "back", "ax", "close", "raw"],
+  "passkey_locks": ["Pay", "SignLegal", "PermanentDelete", "ExternalSend"],
+  "source": "https://github.com/Leif-Rydenfalk/ce-remote-desktop",
+  "docs": "ce://remote-phone/docs/PHONE.md"
+}
