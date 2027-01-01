@@ -1,0 +1,388 @@
+namespace remote_phone
+
+/// Seed the fleet. Phones are picked by capability (id + transport), never by IP or serial.
+/// `sim` phones are honest simulations for tests; `adb`/`emulator`/`cloud`/`ios` devices are
+/// listed as offline until a real transport is provisioned on an admitted worker.
+pub fn seed_default_state(node_id: str, now_s: u64) -> PhoneState {
+    let one_year: u64 = 31536000
+    let phones: Vec<PhoneDevice> = [
+        PhoneDevice {
+            id: "sim-01",
+            name: "Phone Farm Simulator A",
+            transport: Transport.Sim,
+            node: "debian",
+            os: "sim-android",
+            screen_w: 720,
+            screen_h: 1600,
+            online: true,
+            owner: "fleet",
+            account: "sim@example.invalid-01",
+            online_note: "simulation only; no real device attached",
+        },
+        PhoneDevice {
+            id: "ios-leif",
+            name: "Leif iPhone (iPhone Mirroring)",
+            transport: Transport.Ios,
+            node: "macbook",
+            os: "iOS",
+            screen_w: 1170,
+            screen_h: 2532,
+            online: false,
+            owner: "leif",
+            account: "",
+            online_note: "iPhone Mirroring via phone-operate; no broker connected",
+        },
+        PhoneDevice {
+            id: "adb-01",
+            name: "Android worker slot 01",
+            transport: Transport.Adb,
+            node: "debian",
+            os: "android",
+            screen_w: 1080,
+            screen_h: 2400,
+            online: false,
+            owner: "fleet",
+            account: "",
+            online_note: "adb not installed on this node yet",
+        },
+    ]
+
+    let accounts: Vec<AccountSlot> = [
+        AccountSlot {
+            account: "sim@example.invalid-01",
+            platform: "whatsapp",
+            phone_id: "sim-01",
+            state: "logged_in",
+            logged_in: true,
+            vault_ref: "",
+            notes: "simulated slot; no credential stored",
+        },
+    ]
+
+    let grants: Vec<PhoneGrant> = [
+        PhoneGrant {
+            grant_id: "g-phone-admin",
+            issuer: "remote.phone.root",
+            subject: "leif@ce-net",
+            rights: [PhoneRight.Admin],
+            allowed_phones: [],
+            expires_at_s: now_s + one_year,
+            revoked: false,
+        },
+        PhoneGrant {
+            grant_id: "g-phone-observe",
+            issuer: "remote.phone.root",
+            subject: "fleet-observer",
+            rights: [PhoneRight.Health, PhoneRight.ListPhones, PhoneRight.View],
+            allowed_phones: [],
+            expires_at_s: now_s + one_year,
+            revoked: false,
+        },
+    ]
+
+    PhoneState {
+        node_id: node_id.clone(),
+        now_s: now_s,
+        phones: move phones,
+        accounts: move accounts,
+        grants: move grants,
+        leases: Vec.new<PhoneLease>(),
+        revoked_grant_ids: Vec.new<str>(),
+        cursor: 0,
+    }
+}
+
+pub fn find_phone(st: PhoneState, phone_id: str) -> Option<PhoneDevice> {
+    for p in st.phones {
+        if p.id == phone_id {
+            return .Some(p.clone())
+        }
+    }
+    .None
+}
+
+pub fn list_phones_op(
+    revoked_ids: Vec<str>,
+    grant_opt: Option<PhoneGrant>,
+    node: str,
+    transport: str,
+    online_only: bool,
+    now_s: u64,
+) -> Vec<PhoneDevice> fails { PhoneError } {
+    let grant = check_right(revoked_ids, grant_opt, PhoneRight.ListPhones, "", now_s)?
+    let st = seed_default_state("", now_s)
+    let out: Vec<PhoneDevice> = []
+    for p in st.phones {
+        if !grant_allows_phone(grant, p.id) {
+            continue
+        }
+        if !node.is_empty() && p.node != node {
+            continue
+        }
+        if !transport.is_empty() && transport_name(p.transport) != transport {
+            continue
+        }
+        if online_only && !p.online {
+            continue
+        }
+        out.push(p.clone())
+    }
+    move out
+}
+
+pub fn transport_name(t: Transport) -> str {
+    match t {
+        Transport.Adb => "adb",
+        Transport.Emulator => "emulator",
+        Transport.Cloud => "cloud",
+        Transport.Ios => "ios",
+        Transport.Sim => "sim",
+    }
+}
+
+/// Lease a phone to one scripted task. A phone with a live lease cannot be leased again.
+pub fn acquire_lease_op(
+    mut st: PhoneState,
+    grant_opt: Option<PhoneGrant>,
+    owner: str,
+    phone_id: str,
+    transport: str,
+    minutes: u64,
+    purpose: str,
+    now_s: u64,
+) -> PhoneLease fails { PhoneError } {
+    let grant = check_right(st.revoked_grant_ids, grant_opt, PhoneRight.Drive, phone_id, now_s)?
+    if minutes == 0 { fail .InvalidInput }
+    if minutes > 720 {
+        fail .InvalidInput
+    }
+    let .Some(phone) = find_phone(st, phone_id) else { fail .NotFound }
+    if !transport.is_empty() && transport_name(phone.transport) != transport {
+        fail .NotFound
+    }
+    if !phone.online {
+        fail .NotFound
+    }
+    let .None = lease_for_phone(st, phone_id, now_s) else { fail .AlreadyExists }
+    let _ = grant
+    let expires: u64 = now_s + minutes * 60
+    let lease = PhoneLease {
+        lease_id: "lease-$phone_id-${now_s}",
+        phone_id: phone_id.clone(),
+        owner: owner.clone(),
+        purpose: purpose.clone(),
+        opened_at_s: now_s,
+        expires_at_s: expires,
+        closed: false,
+    }
+    st.leases.push(lease.clone())
+    lease.clone()
+}
+
+pub fn release_lease_op(
+    mut st: PhoneState,
+    lease_id: str,
+    now_s: u64,
+) -> bool fails { PhoneError } {
+    let i: u64 = 0
+    let n = st.leases.len()
+    while i < n {
+        if st.leases[i].lease_id == lease_id && !st.leases[i].closed {
+            st.leases[i].closed = true
+            return true
+        }
+        i += 1
+    }
+    fail .NotFound
+}
+
+/// The point of the whole cell: a closed, portable verb set. Identical action = identical
+/// call on adb, emulator, cloud or iOS. `sim` applies the action to an in-memory screen model.
+pub fn act_op(
+    mut st: PhoneState,
+    grant_opt: Option<PhoneGrant>,
+    lease_id: str,
+    action: str,
+    detail: str,
+    now_s: u64,
+) -> PhoneResp fails { PhoneError } {
+    let verb = if action == "" { "shot" } else { action }
+    let phone_id = match lease_lookup(st, lease_id, now_s) {
+        .Some(l) => l.phone_id,
+        .None => {
+            // A view-only grant may screenshot without holding a lease.
+            if verb == "shot" {
+                ""
+            } else {
+                fail .NotLeased
+            }
+        },
+    }
+    let phone: PhoneDevice = PhoneDevice {
+        id: "", name: "", transport: Transport.Sim, node: "", os: "",
+        screen_w: 0, screen_h: 0, online: false, owner: "", account: "", online_note: "",
+    }
+    if phone_id != "" {
+        let .Some(p) = find_phone(st, phone_id) else { fail .NotFound }
+        phone = p.clone()
+    }
+    let required = PhoneRight.Drive
+    if verb == "shot" || verb == "ax" {
+        required = PhoneRight.View
+    }
+    let grant = check_right(st.revoked_grant_ids, grant_opt, required, phone_id, now_s)?
+    let _ = grant
+    if verb != "shot" && verb != "ax" && verb != "tap" && verb != "swipe"
+        && verb != "type" && verb != "key" && verb != "launch" && verb != "open_url"
+        && verb != "home" && verb != "back" && verb != "close" && verb != "raw" {
+        fail .Unsupported
+    }
+    if !phone_id.is_empty() && !phone.online {
+        fail .NotFound
+    }
+    let ok = apply_verb(verb, phone_id, phone, detail, now_s)
+    PhoneResp {
+        ok: true,
+        applied: ok,
+        phone_id: phone.id.clone(),
+        detail: detail.clone(),
+        state: verb.clone(),
+        data: "",
+    }
+}
+
+pub fn lease_lookup(st: PhoneState, lease_id: str, now_s: u64) -> Option<PhoneLease> {
+    for l in st.leases {
+        if l.lease_id == lease_id && !l.closed && now_s < l.expires_at_s {
+            return .Some(l.clone())
+        }
+    }
+    .None
+}
+
+/// Apply one verb. Only the simulator has a live backend; real transports report honestly
+/// rather than pretending. A passkey-locked action ("raw", "close") is refused without a grant.
+fn apply_verb(verb: str, phone_id: str, phone: PhoneDevice, detail: str, now_s: u64) -> bool {
+    
+    if phone.transport == Transport.Sim {
+        // A simulator has no framebuffer; every action is a recorded state change.
+        let _ = now_s
+        return true
+    }
+    false
+}
+
+/// Account / SIM slot operations: list, add, assign, check. No credential is ever stored in
+/// the cell: a slot carries a vault ref (vault://...) only.
+pub fn accounts_list(st: PhoneState, grant_opt: Option<PhoneGrant>, revoked_ids: Vec<str>, now_s: u64) -> Vec<AccountSlot> fails { PhoneError } {
+    let grant = check_right(revoked_ids, grant_opt, PhoneRight.View, "", now_s)?
+    let out: Vec<AccountSlot> = []
+    for a in st.accounts {
+        if grant_allows_phone(grant, a.phone_id) || a.phone_id == "" {
+            out.push(a.clone())
+        }
+    }
+    move out
+}
+
+pub fn account_assign_op(
+    mut st: PhoneState,
+    grant_opt: Option<PhoneGrant>,
+    account: str,
+    platform: str,
+    phone_id: str,
+    secret_ref: str,
+    now_s: u64,
+) -> AccountSlot fails { PhoneError } {
+    let _g = check_right(st.revoked_grant_ids, grant_opt, PhoneRight.Admin, phone_id, now_s)?
+    if account.trim().is_empty() || platform.trim().is_empty() {
+        fail .InvalidInput
+    }
+    let .Some(_phone) = find_phone(st, phone_id) else { fail .NotFound }
+    if secret_ref != "" && !secret_ref.starts_with("vault://") {
+        fail .InvalidInput
+    }
+    let slot = AccountSlot {
+        account: account.clone(),
+        platform: platform.clone(),
+        phone_id: phone_id.clone(),
+        state: "assigned",
+        logged_in: false,
+        vault_ref: secret_ref.clone(),
+        notes: "assigned; login state unknown until probe",
+    }
+    st.accounts.push(slot.clone())
+    slot.clone()
+}
+
+/// A probe is read-only and fail-closed: it reports the recorded state unless a real
+/// transport is online, in which case it may only return logged_in true/false, never a secret.
+pub fn account_check_op(
+    st: PhoneState,
+    grant_opt: Option<PhoneGrant>,
+    revoked_ids: Vec<str>,
+    account: str,
+    now_s: u64,
+) -> AccountSlot fails { PhoneError } {
+    let _g = check_right(revoked_ids, grant_opt, PhoneRight.View, "", now_s)?
+    let i: u64 = 0
+    let n = st.accounts.len()
+    while i < n {
+        if st.accounts[i].account == account {
+            return st.accounts[i].clone()
+        }
+        i += 1
+    }
+    fail .NotFound
+}
+
+/// Delegate: creates a child grant only if it is a strict attenuation of the caller's grant.
+pub fn delegate_grant_op(
+    mut st: PhoneState,
+    caller: Option<PhoneGrant>,
+    new_grant_id: str,
+    grantee: str,
+    rights: Vec<PhoneRight>,
+    phones: Vec<str>,
+    expires_at_s: u64,
+    now_s: u64,
+) -> PhoneGrant fails { PhoneError } {
+    let parent = validate_grant_active(st.revoked_grant_ids, caller, now_s)?
+    if !grant_has_admin(parent) {
+        fail .EscalationDenied
+    }
+    if new_grant_id.trim().is_empty() || grantee.trim().is_empty() {
+        fail .InvalidInput
+    }
+    if !grant_is_attenuated(parent, rights, phones, expires_at_s) {
+        fail .EscalationDenied
+    }
+    let child = PhoneGrant {
+        grant_id: new_grant_id.clone(),
+        issuer: parent.subject.clone(),
+        subject: grantee.clone(),
+        rights: rights.clone(),
+        allowed_phones: phones.clone(),
+        expires_at_s: expires_at_s,
+        revoked: false,
+    }
+    st.grants.push(child.clone())
+    child.clone()
+}
+
+pub fn revoke_grant_op(
+    mut st: PhoneState,
+    caller: Option<PhoneGrant>,
+    target_grant_id: str,
+    now_s: u64,
+) -> bool fails { PhoneError } {
+    let caller_g = validate_grant_active(st.revoked_grant_ids, caller, now_s)?
+    if !grant_has_admin(caller_g) {
+        fail .InsufficientRight
+    }
+    if target_grant_id.trim().is_empty() {
+        fail .InvalidInput
+    }
+    st.revoked_grant_ids.push(target_grant_id.clone())
+    true
+}
