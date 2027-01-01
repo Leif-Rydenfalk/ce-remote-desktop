@@ -1,0 +1,371 @@
+namespace remote_phone
+
+@derive(std.Json)
+pub struct HealthResp {
+    pub ok: bool,
+    pub api: str,
+    pub version: str,
+    pub phones: u64,
+    pub online: u64,
+    pub transports: Vec<str>,
+    pub note: str,
+}
+
+@derive(std.Json)
+pub struct ListPhonesCall {
+    pub now_s: u64,
+    pub grant: Option<PhoneGrant>,
+    pub revoked_grant_ids: Vec<str>,
+    pub node: str,
+    pub transport: str,
+    pub online_only: bool,
+}
+
+@derive(std.Json)
+pub struct AcquireCall {
+    pub now_s: u64,
+    pub grant: Option<PhoneGrant>,
+    pub revoked_grant_ids: Vec<str>,
+    pub owner: str,
+    pub phone_id: str,
+    pub transport: str,
+    pub minutes: u64,
+    pub purpose: str,
+}
+
+@derive(std.Json)
+pub struct ReleaseCall {
+    pub now_s: u64,
+    pub lease_id: str,
+}
+
+@derive(std.Json)
+pub struct ActCall {
+    pub now_s: u64,
+    pub grant: Option<PhoneGrant>,
+    pub revoked_grant_ids: Vec<str>,
+    pub lease_id: str,
+    pub action: str,
+    pub detail: str,
+}
+
+@derive(std.Json)
+pub struct AccountsCall {
+    pub now_s: u64,
+    pub grant: Option<PhoneGrant>,
+    pub revoked_grant_ids: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct AccountAssignCall {
+    pub now_s: u64,
+    pub grant: Option<PhoneGrant>,
+    pub revoked_grant_ids: Vec<str>,
+    pub account: str,
+    pub platform: str,
+    pub phone_id: str,
+    pub secret_ref: str,
+}
+
+@derive(std.Json)
+pub struct AccountCheckCall {
+    pub now_s: u64,
+    pub grant: Option<PhoneGrant>,
+    pub revoked_grant_ids: Vec<str>,
+    pub account: str,
+}
+
+@derive(std.Json)
+pub struct DelegateCall {
+    pub now_s: u64,
+    pub caller: Option<PhoneGrant>,
+    pub revoked_grant_ids: Vec<str>,
+    pub new_grant_id: str,
+    pub grantee: str,
+    pub rights: Vec<PhoneRight>,
+    pub phones: Vec<str>,
+    pub expires_at_s: u64,
+}
+
+@derive(std.Json)
+pub struct RevokeCall {
+    pub now_s: u64,
+    pub caller: Option<PhoneGrant>,
+    pub revoked_grant_ids: Vec<str>,
+    pub target_grant_id: str,
+}
+
+@derive(std.Json)
+pub struct CapCheckCall {
+    pub now_s: u64,
+    pub grant: Option<PhoneGrant>,
+    pub revoked_grant_ids: Vec<str>,
+    pub required: PhoneRight,
+    pub phone_id: str,
+}
+
+@derive(std.Json)
+pub struct CapCheckResp {
+    pub allowed: bool,
+    pub error: str,
+    pub reason: str,
+}
+
+priv fn emit(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(s) catch { _ => {} }
+}
+
+priv fn now_or_zero() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now()
+}
+
+priv fn err_name(e: PhoneError) -> str {
+    match e {
+        PhoneError.MissingGrant => "MissingGrant",
+        PhoneError.InvalidInput => "InvalidInput",
+        PhoneError.RevokedGrant => "RevokedGrant",
+        PhoneError.ExpiredGrant => "ExpiredGrant",
+        PhoneError.InsufficientRight => "InsufficientRight",
+        PhoneError.DeviceScopeDenied => "DeviceScopeDenied",
+        PhoneError.EscalationDenied => "EscalationDenied",
+        PhoneError.PasskeyRequired => "PasskeyRequired",
+        PhoneError.NotFound => "NotFound",
+        PhoneError.AlreadyExists => "AlreadyExists",
+        PhoneError.NotLeased => "NotLeased",
+        PhoneError.Unsupported => "Unsupported",
+    }
+}
+
+priv fn read_payload(max: u64) -> str needs { std.sys.Stdio } {
+    let raw = std.sys.Stdio.read_all_bytes(max) catch {
+        _ => return ""
+    }
+    return raw.to_str() catch {
+        _ => "",
+    }
+}
+
+priv fn handle_health() -> u8 needs { std.sys.Clock, std.sys.Stdio } {
+    let st = seed_default_state("", now_or_zero())
+    let online: u64 = 0
+    for p in st.phones {
+        if p.online {
+            online += 1
+        }
+    }
+    let resp = HealthResp {
+        ok: true,
+        api: "remote.phone",
+        version: "0.1.0",
+        phones: st.phones.len(),
+        online: online,
+        transports: ["adb", "emulator", "cloud", "ios", "sim"],
+        note: "typed contract; sim transport live, real transports listed offline until provisioned",
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    let op = if args.len() > 0 { args[0] } else { "help" }
+    let payload = read_payload(std.u64.MAX)
+
+    if op == "health" {
+        return handle_health()
+    }
+    if op == "help" {
+        emit("remote.phone 0.1.0 — ce://remote-phone\nops: health | phones | acquire | release | act | accounts | account-assign | account-check | delegate-grant | revoke-grant | check-cap\n")
+        return 0
+    }
+    if op == "phones" {
+        let call = std.json.decode<ListPhonesCall>(payload) catch {
+            _ => {
+                emit("{\"ok\":false,\"error\":\"InvalidInput\",\"detail\":\"invalid phones json\"}\n")
+                return 1
+            }
+        }
+        let phones = list_phones_op(call.revoked_grant_ids, call.grant, call.node, call.transport, call.online_only, call.now_s) catch {
+            e => {
+                emit(std.json.encode(PhoneErrorResp { ok: false, error: err_name(e), detail: "phones denied" }))
+                emit("\n")
+                return 1
+            }
+        }
+        let out = std.json.encode(phones)
+        emit("$out\n")
+        return 0
+    }
+    if op == "acquire" {
+        let call = std.json.decode<AcquireCall>(payload) catch {
+            _ => {
+                emit("{\"ok\":false,\"error\":\"InvalidInput\",\"detail\":\"invalid acquire json\"}\n")
+                return 1
+            }
+        }
+        let st = seed_default_state("", call.now_s)
+        let lease = acquire_lease_op(mut st, call.grant, call.owner, call.phone_id, call.transport, call.minutes, call.purpose, call.now_s) catch {
+            e => {
+                emit(std.json.encode(PhoneErrorResp { ok: false, error: err_name(e), detail: "acquire denied" }))
+                emit("\n")
+                return 1
+            }
+        }
+        let out = std.json.encode(lease)
+        emit("$out\n")
+        return 0
+    }
+    if op == "release" {
+        let call = std.json.decode<ReleaseCall>(payload) catch {
+            _ => {
+                emit("{\"ok\":false,\"error\":\"InvalidInput\",\"detail\":\"invalid release json\"}\n")
+                return 1
+            }
+        }
+        let st = seed_default_state("", call.now_s)
+        let ok = release_lease_op(mut st, call.lease_id, call.now_s) catch {
+            e => {
+                emit(std.json.encode(PhoneErrorResp { ok: false, error: err_name(e), detail: "release denied" }))
+                emit("\n")
+                return 1
+            }
+        }
+        emit(std.json.encode(PhoneResp { ok: true, applied: ok, phone_id: "", detail: "released", state: "released", data: "" }))
+        emit("\n")
+        return 0
+    }
+    if op == "act" {
+        let call = std.json.decode<ActCall>(payload) catch {
+            _ => {
+                emit("{\"ok\":false,\"error\":\"InvalidInput\",\"detail\":\"invalid act json\"}\n")
+                return 1
+            }
+        }
+        let st = seed_default_state("", call.now_s)
+        let resp = act_op(mut st, call.grant, call.lease_id, call.action, call.detail, call.now_s) catch {
+            e => {
+                emit(std.json.encode(PhoneErrorResp { ok: false, error: err_name(e), detail: "act denied" }))
+                emit("\n")
+                return 1
+            }
+        }
+        let out = std.json.encode(resp)
+        emit("$out\n")
+        return 0
+    }
+    if op == "accounts" {
+        let call = std.json.decode<AccountsCall>(payload) catch {
+            _ => {
+                emit("{\"ok\":false,\"error\":\"InvalidInput\",\"detail\":\"invalid accounts json\"}\n")
+                return 1
+            }
+        }
+        let st = seed_default_state("", call.now_s)
+        let accounts = accounts_list(st, call.grant, call.revoked_grant_ids, call.now_s) catch {
+            e => {
+                emit(std.json.encode(PhoneErrorResp { ok: false, error: err_name(e), detail: "accounts denied" }))
+                emit("\n")
+                return 1
+            }
+        }
+        let out = std.json.encode(accounts)
+        emit("$out\n")
+        return 0
+    }
+    if op == "account-check" {
+        let call = std.json.decode<AccountCheckCall>(payload) catch {
+            _ => {
+                emit("{\"ok\":false,\"error\":\"InvalidInput\",\"detail\":\"invalid account-check json\"}\n")
+                return 1
+            }
+        }
+        let st = seed_default_state("", call.now_s)
+        let slot = account_check_op(st, call.grant, call.revoked_grant_ids, call.account, call.now_s) catch {
+            e => {
+                emit(std.json.encode(PhoneErrorResp { ok: false, error: err_name(e), detail: "account-check denied" }))
+                emit("\n")
+                return 1
+            }
+        }
+        let out = std.json.encode(slot)
+        emit("$out\n")
+        return 0
+    }
+    if op == "account-assign" {
+        let call = std.json.decode<AccountAssignCall>(payload) catch {
+            _ => {
+                emit("{\"ok\":false,\"error\":\"InvalidInput\",\"detail\":\"invalid account-assign json\"}\n")
+                return 1
+            }
+        }
+        let st = seed_default_state("", call.now_s)
+        let slot = account_assign_op(mut st, call.grant, call.account, call.platform, call.phone_id, call.secret_ref, call.now_s) catch {
+            e => {
+                emit(std.json.encode(PhoneErrorResp { ok: false, error: err_name(e), detail: "account-assign denied" }))
+                emit("\n")
+                return 1
+            }
+        }
+        let out = std.json.encode(slot)
+        emit("$out\n")
+        return 0
+    }
+    if op == "delegate-grant" {
+        let call = std.json.decode<DelegateCall>(payload) catch {
+            _ => {
+                emit("{\"ok\":false,\"error\":\"InvalidInput\",\"detail\":\"invalid delegate-grant json\"}\n")
+                return 1
+            }
+        }
+        let st = seed_default_state("", call.now_s)
+        let child = delegate_grant_op(mut st, call.caller, call.new_grant_id, call.grantee, call.rights, call.phones, call.expires_at_s, call.now_s) catch {
+            e => {
+                emit(std.json.encode(PhoneErrorResp { ok: false, error: err_name(e), detail: "delegate-grant denied" }))
+                emit("\n")
+                return 1
+            }
+        }
+        let out = std.json.encode(child)
+        emit("$out\n")
+        return 0
+    }
+    if op == "revoke-grant" {
+        let call = std.json.decode<RevokeCall>(payload) catch {
+            _ => {
+                emit("{\"ok\":false,\"error\":\"InvalidInput\",\"detail\":\"invalid revoke-grant json\"}\n")
+                return 1
+            }
+        }
+        let st = seed_default_state("", call.now_s)
+        let ok = revoke_grant_op(mut st, call.caller, call.target_grant_id, call.now_s) catch {
+            e => {
+                emit(std.json.encode(PhoneErrorResp { ok: false, error: err_name(e), detail: "revoke-grant denied" }))
+                emit("\n")
+                return 1
+            }
+        }
+        emit(std.json.encode(PhoneResp { ok: true, applied: ok, phone_id: "", detail: "revoked", state: "revoked", data: "" }))
+        emit("\n")
+        return 0
+    }
+    if op == "check-cap" {
+        let call = std.json.decode<CapCheckCall>(payload) catch {
+            _ => {
+                emit("{\"ok\":false,\"error\":\"InvalidInput\",\"detail\":\"invalid check-cap json\"}\n")
+                return 1
+            }
+        }
+        let res = check_right(call.revoked_grant_ids, call.grant, call.required, call.phone_id, call.now_s) catch {
+            e => {
+                emit(std.json.encode(CapCheckResp { allowed: false, error: err_name(e), reason: "fail-closed" }))
+                emit("\n")
+                return 1
+            }
+        }
+        let _ = res
+        emit(std.json.encode(CapCheckResp { allowed: true, error: "", reason: "ok" }))
+        emit("\n")
+        return 0
+    }
+    emit("{\"ok\":false,\"error\":\"InvalidInput\",\"detail\":\"unknown op\"}\n")
+    2
+}
