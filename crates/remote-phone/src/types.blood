@@ -1,0 +1,143 @@
+namespace remote_phone
+
+/// Fail-closed rights for cell:remote.phone@0.1.0 (ce://remote-phone).
+/// Same shape as ce.screen, plus account / SIM slot administration.
+@derive(Copy, Eq, std.Json)
+pub enum PhoneRight {
+    Health,
+    ListPhones,
+    View,
+    Drive,
+    Admin,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum PhoneError {
+    MissingGrant,
+    InvalidInput,
+    RevokedGrant,
+    ExpiredGrant,
+    InsufficientRight,
+    DeviceScopeDenied,
+    EscalationDenied,
+    PasskeyRequired,
+    NotFound,
+    AlreadyExists,
+    NotLeased,
+    Unsupported,
+}
+
+/// How a phone is actually reached. A caller never names an IP or a USB serial:
+/// the cell chooses the transport and picks the device from the grant.
+@derive(Copy, Eq, std.Json)
+pub enum Transport {
+    Adb,
+    Emulator,
+    Cloud,
+    Ios,
+    Sim,
+}
+
+@derive(Eq, std.Json)
+pub struct PhoneGrant {
+    pub grant_id: str,
+    pub issuer: str,
+    pub subject: str,
+    pub rights: Vec<PhoneRight>,
+    pub allowed_phones: Vec<str>,
+    pub expires_at_s: u64,
+    pub revoked: bool,
+}
+
+@derive(Eq, std.Json)
+pub struct PhoneDevice {
+    pub id: str,
+    pub name: str,
+    pub transport: Transport,
+    pub node: str,
+    pub os: str,
+    pub screen_w: u64,
+    pub screen_h: u64,
+    pub online: bool,
+    pub owner: str,
+    pub account: str,
+    pub online_note: str,
+}
+
+@derive(Eq, std.Json)
+pub struct AccountSlot {
+    pub account: str,
+    pub platform: str,
+    pub phone_id: str,
+    pub state: str,
+    pub logged_in: bool,
+    pub vault_ref: str,
+    pub notes: str,
+}
+
+@derive(Eq, std.Json)
+pub struct PhoneLease {
+    pub lease_id: str,
+    pub phone_id: str,
+    pub owner: str,
+    pub purpose: str,
+    pub opened_at_s: u64,
+    pub expires_at_s: u64,
+    pub closed: bool,
+}
+
+@derive(Eq, std.Json)
+pub struct PhoneResp {
+    pub ok: bool,
+    pub applied: bool,
+    pub phone_id: str,
+    pub detail: str,
+    pub state: str,
+    pub data: str,
+}
+
+@derive(std.Json)
+pub struct PhoneErrorResp {
+    pub ok: bool,
+    pub error: str,
+    pub detail: str,
+}
+
+@derive(Eq, std.Json)
+pub struct PhoneState {
+    pub node_id: str,
+    pub now_s: u64,
+    pub phones: Vec<PhoneDevice>,
+    pub accounts: Vec<AccountSlot>,
+    pub grants: Vec<PhoneGrant>,
+    pub leases: Vec<PhoneLease>,
+    pub revoked_grant_ids: Vec<str>,
+    pub cursor: u64,
+}
+
+/// An action is a closed verb set so a script is portable across adb / emulator / cloud / iOS.
+@derive(Eq, std.Json)
+pub enum PhoneAct {
+    Shot,
+    Tap,
+    Swipe,
+    Type,
+    Key,
+    Launch,
+    OpenUrl,
+    Home,
+    Back,
+    Ax,
+    Close,
+    Raw,
+}
+
+@derive(Eq, std.Json)
+pub struct ActState {
+    pub phone_id: str,
+    pub action: PhoneAct,
+    pub ok: bool,
+    pub detail: str,
+    pub title: str,
+    pub text: str,
+}
