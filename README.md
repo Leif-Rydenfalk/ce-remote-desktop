@@ -10,6 +10,17 @@ stranger's computer you have been granted access to — over `ce://` (ce-wire), 
 - **Capability rights:** `remote.desktop:view` (read-only screens), `remote.desktop:drive` (input + actions), `remote.desktop:admin`
 - **Skill:** [`skills/remote-desktop/SKILL.md`](skills/remote-desktop/SKILL.md)
 - **License:** MIT
+- **Live:** `ce://remote-desktop` (private PQC ce-scale route on `debian`; open with `ce-open ce://remote-desktop`) — proof in [`docs/LIVE.md`](docs/LIVE.md)
+
+## TL;DR for agents
+
+```sh
+ce-open ce://remote-desktop                                  # what you see
+ce cell call remote.desktop HealthOp '{}'                   # is the cell on this node
+ce cell call remote.desktop ListSessions '{}'               # what screens exist
+ce cell call remote.desktop Take '{"owner":"<you>","kind":"xvfb","minutes":30}'
+ce cell call remote.desktop Shot '{"id":"<session>","path":"/tmp/shot.png"}'
+```
 
 ## What problem it solves
 
