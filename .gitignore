@@ -1,8 +1,4 @@
-*.png
-*.jpg
-*.jpeg
-*.webp
-node_modules/
 target/
-.DS_Store
+*.png
 *.log
+__pycache__/
