@@ -1,0 +1,26 @@
+# cell:remote.desktop — one capability contract to see and drive ANY desktop.
+# ce-fleet standards/a-cell-is-one-function.md: one function, one repo, typed ops.
+[cell]
+api = "remote.desktop"
+kind = "function"
+idle_stop = false
+crate = "remote-desktop"
+args = ["serve"]
+owner = "foreman/lead.tools"
+depends_on = []
+
+[launch]
+health = "HealthOp"
+start_timeout_ms = 8000
+restart_backoff_ms = [1000, 300000]
+
+[limits]
+disk_bytes = "512M"
+
+[stamp]
+id = "cell:remote.desktop"
+version = "0.1"
+access = "internal"
+owner = "foreman/lead.tools"
+source_of_truth = "https://github.com/Leif-Rydenfalk/ce-remote-desktop"
+stale_after = 180
