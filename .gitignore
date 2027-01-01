@@ -1,0 +1,8 @@
+*.png
+*.jpg
+*.jpeg
+*.webp
+node_modules/
+target/
+.DS_Store
+*.log
